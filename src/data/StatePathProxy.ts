@@ -1,36 +1,19 @@
-import { StatePath, IStatePathStorage, StateArrayElement } from "./StatePath";
+import { StatePath, pathSegment, type IStatePathStorage, type StateArrayElement, type ChildWrite, type WholeChild } from "./StatePath";
+import type { DataKey, ValidIndex, ValidProperty } from "./DeepKeyTypings";
 
-type PropertyProxy<Root, Current> = [Current] extends [object]
-    ? StatePathProxy<Root, Current>
-    : StatePath<Root, Current>;
+type PropertyProxy<Root, T, Write extends boolean, Whole extends boolean> =
+    [T] extends [object] ? StatePathProxy<Root, T, Write, Whole> : StatePath<Root, T, Write, Whole>;
 
-/**
- * Proxy wrapper that enables property access syntax:
- * storage.$<State>().user.profile.name.set("value")
- *
- * Uses ES6 Proxy to intercept property access and build paths incrementally.
- * This approach avoids type explosion because types are computed one step at a time,
- * rather than computing ALL possible paths at compile time.
- *
- * @typeParam Root - The root state type
- * @typeParam Current - The type at the current path position
- */
-export type StatePathProxy<Root, Current> =
-    // Include all StatePath methods except at() and prop() which we override
-    Omit<StatePath<Root, Current>, 'at' | 'prop'> &
-    // Override at() to return StatePathProxy instead of StatePath
-    {
-        at<Index extends number>(
-            index: [Current] extends [readonly unknown[]] ? Index : never
-        ): PropertyProxy<Root, StateArrayElement<Current, Index>>;
-
-        prop<K extends keyof Current & (string | number)>(
-            key: K
-        ): StatePathProxy<Root, Current[K]>;
-    } &
-    // Property access via dot notation
-    {
-        readonly [K in Exclude<keyof Current & (string | number), keyof StatePath<Root, Current>>]: PropertyProxy<Root, Current[K]>;
+/** Resolve one branch at a time and carry readonly ancestors into child paths. */
+export type StatePathProxy<Root, T, Write extends boolean = true, Whole extends boolean = false> =
+    Omit<StatePath<Root, T, Write, Whole>, "at" | "prop"> & {
+        at<I extends number>(index: I & ValidIndex<T, I>):
+            PropertyProxy<Root, StateArrayElement<T, I>, ChildWrite<T, I, Write>, true>;
+        prop<K extends keyof T & DataKey<T>>(key: K & ValidProperty<T, NoInfer<K>>):
+            StatePathProxy<Root, T[K], ChildWrite<T, K, Write>, WholeChild<T>>;
+    } & {
+        readonly [K in Exclude<keyof T & DataKey<T>, keyof StatePath<Root, T>>]:
+            PropertyProxy<Root, T[K], ChildWrite<T, K, Write>, WholeChild<T>>;
     };
 
 /**
@@ -61,14 +44,14 @@ export function createStatePathProxy<Root, Current = Root>(
             if (prop === "at") {
                 return (index: number) => createStatePathProxy<Root, any>(
                     storage,
-                    [...pathParts, String(index)]
+                    [...pathParts, pathSegment(index)]
                 );
             }
 
             if (prop === "prop") {
                 return (key: string | number) => createStatePathProxy<Root, any>(
                     storage,
-                    [...pathParts, String(key)]
+                    [...pathParts, pathSegment(key)]
                 );
             }
 

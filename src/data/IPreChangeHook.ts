@@ -1,11 +1,6 @@
-import { Flatten } from "./DeepKeyTypings";
-import { DefaultFlattenDepth } from "./DeepTypeUtils";
-import { IAppStateChangeConfigVO } from "./IAppStateChangeConfigVO";
+import type { IAppStateChangeConfigVO } from "./IAppStateChangeConfigVO";
 
-export interface IPreChangeHook extends Function {
-    <StateType, D extends number = DefaultFlattenDepth, DeepKeyType extends keyof Flatten<StateType, never, D> = keyof Flatten<StateType, never, D>>(
-        stateForTypings: StateType,
-        deepKey: DeepKeyType,
-        changeConfig: IAppStateChangeConfigVO
-    ): void;
+// Includes dynamic writes, so a hook cannot assume a particular state schema.
+export interface IPreChangeHook {
+    <T, K extends PropertyKey>(stateForTypings: T, deepKey: K, changeConfig: IAppStateChangeConfigVO): void;
 }

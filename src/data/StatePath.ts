@@ -1,6 +1,8 @@
 import type { DeepReadonly } from "./DeepReadableTypings";
 import { dependency, waitForState, type ObservationHost, type StateListener, type StateSubscription, type WaitOptions } from "./Observation";
-import { DeepPartial } from "./DeepPartialTypings";
+import type { DataKey, ValidIndex, ValidProperty } from "./DeepKeyTypings";
+import type { Equal, IsUnion, PushElements, SpliceIndex } from "./DeepTypeUtils";
+import type { StatePatch, WholePatch } from "./StatePatch";
 
 /**
  * Interface for storage operations (implemented by AppStateStorage).
@@ -8,26 +10,30 @@ import { DeepPartial } from "./DeepPartialTypings";
  */
 export interface IStatePathStorage extends Partial<ObservationHost> {
     getValueByPath(path: string): unknown;
-    changeByPath(path: string, value: any): void;
+    changeByPath(path: string, value: any, requireExistingRecord?: boolean): void;
     substituteByPath(path: string, value: any): void;
     deleteByPath(path: string): any;
     pushByPath(path: string, ...elements: any[]): void;
     spliceByPath(path: string, start: number, deleteCount?: number): any[];
 }
 
+// A fractional number would silently turn one property into two path segments.
+export function pathSegment(key: string | number): string {
+    if (typeof key === "number" && !Number.isSafeInteger(key)) throw new RangeError("Invalid numeric state key");
+    return String(key);
+}
+
 export type StateArrayElement<T, Index extends number = number> =
     [T] extends [readonly unknown[]] ? T[Index] : never;
 
-// A list of arbitrary elements must itself be assignable to the array.
-// This rules out fixed tuples and mixing values across e.g. string[] | number[].
-type PushElements<T> = [T] extends [unknown[]]
-    ? StateArrayElement<T>[] extends T ? StateArrayElement<T>[] : never
-    : never;
-
-// Splicing must permit an empty result, even for variadic tuples.
-type SpliceIndex<T> = [T] extends [unknown[]]
-    ? [] extends T ? number extends T["length"] ? number : never : never
-    : never;
+export type ChildWrite<T, K, Write extends boolean> =
+    Write extends false ? false :
+    [T] extends [readonly unknown[]] ? [T] extends [unknown[]] ? K extends "length" ? false : true : false :
+    true extends IsUnion<T> ? false :
+    K extends keyof T ? Equal<Pick<T, K>, Readonly<Pick<T, K>>> extends true ? false : true : false;
+export type WholeChild<T> = T extends readonly unknown[] ? true : string extends keyof T ? true : number extends keyof T ? true : false;
+type Input<T, Write extends boolean, Whole extends boolean> =
+    Write extends true ? Whole extends true ? WholePatch<T> : StatePatch<T> : never;
 
 /**
  * Type-safe path builder for state access.
@@ -46,7 +52,7 @@ type SpliceIndex<T> = [T] extends [unknown[]]
  * @typeParam Root - The root state type (used for type tracking)
  * @typeParam Current - The type at the current path position
  */
-export class StatePath<Root, Current> {
+export class StatePath<Root, Current, Write extends boolean = true, Whole extends boolean = false> {
     constructor(
         private readonly storage: IStatePathStorage,
         private readonly pathParts: string[] = []
@@ -58,10 +64,11 @@ export class StatePath<Root, Current> {
     }
 
     /** Access a property - returns StatePath for the property type */
-    prop<K extends keyof Current & (string | number)>(key: K): StatePath<Root, Current[K]> {
-        return new StatePath<Root, Current[K]>(
+    prop<K extends keyof Current & DataKey<Current>>(key: K & ValidProperty<Current, NoInfer<K>>):
+        StatePath<Root, Current[K], ChildWrite<Current, K, Write>, WholeChild<Current>> {
+        return new StatePath<Root, Current[K], ChildWrite<Current, K, Write>, WholeChild<Current>>(
             this.storage,
-            [...this.pathParts, String(key)]
+            [...this.pathParts, pathSegment(key)]
         );
     }
 
@@ -70,11 +77,11 @@ export class StatePath<Root, Current> {
      * @param index - The array index to access
      */
     at<Index extends number>(
-        index: [Current] extends [readonly unknown[]] ? Index : never
-    ): StatePath<Root, StateArrayElement<Current, Index>> {
-        return new StatePath<Root, StateArrayElement<Current, Index>>(
+        index: Index & ValidIndex<Current, Index>
+    ): StatePath<Root, StateArrayElement<Current, Index>, ChildWrite<Current, Index, Write>, true> {
+        return new StatePath<Root, StateArrayElement<Current, Index>, ChildWrite<Current, Index, Write>, true>(
             this.storage,
-            [...this.pathParts, String(index)]
+            [...this.pathParts, pathSegment(index)]
         );
     }
 
@@ -113,23 +120,23 @@ export class StatePath<Root, Current> {
         return waitForState<DeepReadonly<Current> | undefined>(this[dependency], condition, options);
     }
 
-    /** Compatibility spelling for patch. */
-    set(value: DeepPartial<Current>): void {
-        this.patch(value);
-    }
-
-    /** Merge objects recursively and arrays by index. */
-    patch(value: DeepPartial<Current>): void {
+    /** Legacy merge, including initialization with a complete value. */
+    set(value: Input<Current, Write, Whole>): void {
         this.storage.changeByPath(this.path, value);
     }
 
+    /** Merge objects recursively and arrays by index. */
+    patch(value: Input<Current, Write, Whole>): void {
+        this.storage.changeByPath(this.path, value, true);
+    }
+
     /** Substitute (replace) value at this path */
-    replace(value: Current): void {
+    replace(value: Write extends true ? Current : never): void {
         this.storage.substituteByPath(this.path, value);
     }
 
     /** Delete value at this path */
-    remove(): Current {
+    remove(..._args: Write extends true ? [] : never): Current {
         return this.storage.deleteByPath(this.path);
     }
 
@@ -137,14 +144,14 @@ export class StatePath<Root, Current> {
 
     /** Push elements (only when Current is an array) */
     push(
-        ...elements: PushElements<Current>
+        ...elements: Write extends true ? PushElements<Current> : never
     ): void {
         this.storage.pushByPath(this.path, ...elements);
     }
 
     /** Splice array (only when Current is an array) */
     splice(
-        start: SpliceIndex<Current>,
+        start: Write extends true ? SpliceIndex<Current> : never,
         deleteCount?: number
     ): StateArrayElement<Current>[] {
         return this.storage.spliceByPath(this.path, start, deleteCount);

@@ -23,7 +23,7 @@ export function readPath(root: object, path: string): unknown {
 export function affectedPaths(helper: IDeepKeyHelperVO, config: IAppStateChangeConfigVO,
     parent: any, key: string, current: unknown, observed: Iterable<string>): () => string[] {
     const paths = helper.dispatchingChangePaths;
-    const target = paths[helper.splitDeepKeyParts.length - 1];
+    const target = paths[helper.splitDeepKeyParts.length - 1]!;
     const prefix = target + ".";
     const parentLength = Array.isArray(parent) ? parent.length : undefined;
     if (parentLength === undefined && !ObjectTools.isObject(current) && !ObjectTools.isObject(config.value)) {

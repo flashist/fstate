@@ -1,51 +1,38 @@
-import type { Prev } from "./DeepTypeUtils";
+import type { AtLimit, BuiltIns, Equal, Next } from "./DeepTypeUtils";
+export type { Primitive, BuiltIns } from "./DeepTypeUtils";
 
-// The default stays recursive. Only count down when a caller supplies a literal depth.
-type NextDepth<D extends number> = number extends D ? number : Prev[D];
+type Callable = (...args: any[]) => unknown;
+export type HasMultipleCallSignatures<T extends Callable> =
+    T extends { (...args: infer A): infer R; (...args: infer B): infer S }
+        ? Equal<[A, R], [B, S]> extends true ? false : true
+        : false;
 
-export type HasMultipleCallSignatures<T extends (...arguments_: any[]) => unknown> =
-    T extends { (...arguments_: infer A): unknown; (...arguments_: any[]): unknown }
-    ? unknown[] extends A
-    ? false
-    : true
-    : false;
+/** Keep overloads and generics intact when the callable has no data properties. */
+type ReadCallable<T extends Callable, D extends number, L extends unknown[]> =
+    keyof T extends never ? T :
+    T extends {
+        (...args: infer A): infer R;
+        (...args: infer B): infer S;
+        (...args: infer C): infer U;
+        (...args: infer E): infer V;
+    } ? {
+        (...args: A): R;
+        (...args: B): S;
+        (...args: C): U;
+        (...args: E): V;
+    } & ReadProperties<T, D, L> : never;
 
-export type Primitive =
-    | null
-    | undefined
-    | string
-    | number
-    | boolean
-    | symbol
-    | bigint;
-
-export type BuiltIns = Primitive | Date | RegExp;
-
-/**
- * Read-only view of state data. Mapped properties are resolved lazily, so
- * recursive types stay read-only as far as the caller traverses them.
- * An explicit numeric depth retains the previous bounded traversal option.
- */
-export type DeepReadonly<T, D extends number = number> =
-    [D] extends [never]
-    ? Readonly<T>  // At max depth, apply shallow readonly
-    : T extends BuiltIns
-    ? T
-    : T extends (...arguments_: any[]) => unknown
-    ? {} extends DeepReadonlyObject<T, D>
-    ? T
-    : HasMultipleCallSignatures<T> extends true
-    ? T
-    : ((...arguments_: Parameters<T>) => ReturnType<T>) & DeepReadonlyObject<T, D>
-    : T extends Readonly<ReadonlyMap<infer KeyType, infer ValueType>>
-    ? ReadonlyMap<DeepReadonly<KeyType, NextDepth<D>>, DeepReadonly<ValueType, NextDepth<D>>>
-    : T extends Readonly<ReadonlySet<infer ItemType>>
-    ? ReadonlySet<DeepReadonly<ItemType, NextDepth<D>>>
-    : T extends object
-    ? DeepReadonlyObject<T, D>
-    : unknown;
-
-// A homomorphic mapped type preserves arrays, tuple labels and optional elements.
-type DeepReadonlyObject<T extends object, D extends number> = {
-    readonly [K in keyof T]: DeepReadonly<T[K], NextDepth<D>>
+type ReadProperties<T, D extends number, L extends unknown[]> = {
+    readonly [K in keyof T]: Read<T[K], D, Next<D, L>>
 };
+
+type Read<T, D extends number, L extends unknown[]> =
+    AtLimit<D, L> extends true ? T :
+    T extends BuiltIns ? T :
+    T extends Callable ? ReadCallable<T, D, L> :
+    T extends ReadonlyMap<infer K, infer V> ? ReadonlyMap<Read<K, D, Next<D, L>>, Read<V, D, Next<D, L>>> :
+    T extends ReadonlySet<infer V> ? ReadonlySet<Read<V, D, Next<D, L>>> :
+    T extends object ? ReadProperties<T, D, L> : unknown;
+
+/** Reads recurse lazily by default. A literal D transforms exactly D levels. */
+export type DeepReadonly<T, D extends number = number> = Read<T, D, []>;

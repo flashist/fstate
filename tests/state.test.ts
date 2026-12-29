@@ -205,3 +205,67 @@ describe("waiting", () => {
         expect(() => gold.onChange(() => {})).toThrow("disposed");
     });
 });
+
+describe("safe patch boundaries", () => {
+    it("rejects partial re-creation after removal and allows explicit initialization", () => {
+        const store = setup();
+        const { player } = store.$();
+        player.remove();
+        const calls = vi.fn();
+        player.onWrite(calls);
+        expect(() => player.patch({ hp: 1 })).toThrow(/missing record/);
+        expect(() => store.change()("player", { gold: 2 })).toThrow(/missing record/);
+        expect(player.get()).toBeUndefined();
+        expect(calls).not.toHaveBeenCalled();
+        player.replace({ gold: 5, hp: 1 });
+        player.patch({ hp: 2 });
+        expect(player.get()).toEqual({ gold: 5, hp: 2 });
+        expect(calls).toHaveBeenCalledTimes(2);
+    });
+
+    it("merges existing list entries and rejects holes or invalid dynamic indices before dispatch", () => {
+        const store = createState({ actors: [{ hp: 3, gold: 1 }] });
+        const { actors } = store.$();
+        const writes = vi.fn();
+        actors.onWrite(writes);
+        for (const index of [-1, 0.5, NaN, 4]) {
+            expect(() => actors.at(index).replace({ hp: 2, gold: 1 })).toThrow(RangeError);
+        }
+        expect(() => store.change()("actors.1", { hp: 1 })).toThrow(/missing record/);
+        expect(actors.get()).toEqual([{ hp: 3, gold: 1 }]);
+        expect(writes).not.toHaveBeenCalled();
+        store.change()("actors.0", { hp: 4 });
+        actors.at(1).replace({ hp: 5, gold: 3 });
+        expect(store.splice()("actors", 0, 1)).toEqual([{ hp: 4, gold: 1 }]);
+        expect(actors.get()).toEqual([{ hp: 5, gold: 3 }]);
+    });
+
+    it("rejects a plain patch over an instance before changing any sibling", () => {
+        class Wallet {
+            constructor(public gold: number) {}
+            spend() { this.gold--; }
+        }
+        const wallet = new Wallet(5);
+        const store = createState({ player: { hp: 2, wallet, scores: new Map(), tags: new Set() } });
+        const { player } = store.$();
+        const writes = vi.fn();
+        player.onWrite(writes);
+        for (const key of ["wallet", "scores", "tags"]) {
+            expect(() => store.changeByPath("player", { hp: 0, [key]: {} })).toThrow(/complete instance/);
+        }
+        expect(player.hp.get()).toBe(2);
+        expect(player.wallet.get()).toBe(wallet);
+        expect(writes).not.toHaveBeenCalled();
+        const next = new Wallet(10);
+        player.wallet.patch(next);
+        expect(player.wallet.get()).toBe(next);
+        expect(writes).toHaveBeenCalledTimes(1);
+    });
+
+    it("replaces a union as one value, discarding the previous variant's fields", () => {
+        type Status = { kind: "play"; score: number } | { kind: "won"; reward: number };
+        const store = createState<{ status: Status }>({ status: { kind: "play", score: 2 } });
+        store.substitute()("status", { kind: "won", reward: 1 });
+        expect(store.$().status.get()).toEqual({ kind: "won", reward: 1 });
+    });
+});

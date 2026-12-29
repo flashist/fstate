@@ -36,7 +36,8 @@ export function computed<const S extends readonly [Source<unknown>, ...Source<un
     sources: S, project: (...values: Inputs<S>) => T
 ): ComputedState<T> {
     const inputs = sources.map(source => source[dependency]);
-    const host = inputs[0].host;
+    if (!inputs.length) throw new TypeError("Expected a computed dependency");
+    const host = inputs[0]!.host;
     if (inputs.some(input => input.host !== host)) throw new TypeError("Computed inputs must share a store");
     const paths = [...new Set(inputs.flatMap(input => input.paths))];
     // Share a projection across listeners and downstream computations during delivery only.

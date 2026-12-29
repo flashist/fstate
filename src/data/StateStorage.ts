@@ -1,5 +1,7 @@
 import { ObjectTools } from "@flashist/fcore";
-import { Flatten } from "./DeepKeyTypings";
+import type { ArrayPath, PathValue, PushPath, ReadablePath, WritablePath } from "./DeepKeyTypings";
+import type { PatchAt, StatePatch } from "./StatePatch";
+import type { ArrayItem, DefaultFlattenDepth, PushElements, SpliceIndex, WritableKeys } from "./DeepTypeUtils";
 import { StateDispatcher } from "./StateDispatcher";
 import { affectedPaths, readPath } from "./AffectedPaths";
 import { Notifications, type StateListener, type StateSubscription } from "./Observation";
@@ -10,43 +12,25 @@ import type { DeepReadonly } from "./DeepReadableTypings";
 import { IPreChangeHook } from "./IPreChangeHook";
 import { IAppStateChangeConfigVO } from "./IAppStateChangeConfigVO";
 import { AppStateChangeType } from "./AppStateChangeType";
-import { DeepPartial } from "./DeepPartialTypings";
-import { DefaultFlattenDepth } from "./DeepTypeUtils";
 import { IStatePathStorage } from "./StatePath";
 import { createStatePathProxy, StatePathProxy } from "./StatePathProxy";
 
 // String-based lookups historically expose a partial value. Keep that shape read-only.
 type StateRead<T> = Partial<DeepReadonly<T>>;
 
+type Valid<P> = P extends `-${number}` | `${string}.-${number}` | `${string}.-${number}.${string}` ? never : unknown;
+type FlatArrays<T> = { [K in WritableKeys<T>]-?: [SpliceIndex<T[K]>] extends [never] ? never : K }[WritableKeys<T>];
+
 export class StateStorage<Root extends object = object> extends StateDispatcher implements IStatePathStorage {
 
-    /**
-     * The purpose of the method is to "prepare" a "wrapper" of a part of a state,
-     * to avoid constant writings of the full path. So instead of:
-     * change<MyType>()("a.b.c.2.test1", value);
-     * change<MyType>()("a.b.c.2.test2", value);
-     * change<MyType>()("a.b.c.2.test3", value);
-     * change<MyType>()("a.b.c.2.test4", value);
-     * 
-     * You can do
-     * const changeWrapper = changePropertyWrapper<MyType>("a.b.c.2");
-     * changeWrapper("test1", value)
-     * changeWrapper("test2", value)
-     * changeWrapper("test3", value)
-     * changeWrapper("test4", value)
-     * 
-     * How to use:
-     *  const testWrapper = this.changePropertyWrapper<TestState>()("b.complexObject");
-        testWrapper("test1", "1")
-
-     * @returns 
-     */
-    public changePropertyWrapper<StateType extends object = Root, D extends number = DefaultFlattenDepth>() {
-        return <WrapperStateType extends Partial<Flatten<StateType, never, D>[DeepKeyType]>, DeepKeyType extends keyof Flatten<StateType, never, D>>(key: DeepKeyType) => {
-            return <WrapperDeepKeyType extends keyof Flatten<WrapperStateType>>(wrapperKey: WrapperDeepKeyType, value: DeepPartial<Flatten<WrapperStateType>[WrapperDeepKeyType]>): void => {
-                this.innerChange({} as StateType, (`${key as string}.${wrapperKey as string}`) as any, value);
-            }
-        }
+    /** Bind a parent path once and validate relative writes against that branch. */
+    public changePropertyWrapper<T extends object = Root, D extends number = DefaultFlattenDepth>() {
+        return <const P extends WritablePath<T, D>>(key: P & Valid<NoInfer<P>>) => {
+            type Branch = NonNullable<PathValue<T, P>>;
+            return <const K extends WritablePath<Branch>>(child: K & Valid<NoInfer<K>>, value: PatchAt<Branch, NoInfer<K>>): void => {
+                this.innerChange({} as T, String(key) + "." + String(child), value);
+            };
+        };
     }
 
     protected isInitialized: boolean = false;
@@ -128,7 +112,7 @@ export class StateStorage<Root extends object = object> extends StateDispatcher 
         return this.pathsHelperDataCache[deepKey] = helper;
     }
 
-    protected triggerPreChangeHooks<StateType, DeepKeyType extends keyof Flatten<StateType>>(stateForTypings: StateType, deepKey: DeepKeyType, config: IAppStateChangeConfigVO): void {
+    protected triggerPreChangeHooks<StateType, DeepKeyType extends PropertyKey>(stateForTypings: StateType, deepKey: DeepKeyType, config: IAppStateChangeConfigVO): void {
         if (this.preChangeHooks.length <= 0) {
             return;
         }
@@ -140,36 +124,23 @@ export class StateStorage<Root extends object = object> extends StateDispatcher 
         );
     }
 
-    public getValue<StateType extends object = Root, D extends number = DefaultFlattenDepth>() {
-        type Paths = Flatten<StateType, never, D>;
-        return <K extends keyof Paths>(key: K): StateRead<Paths[K]> => {
-            return this.innerGetValue<StateType, K, Paths[K], D>({} as StateType, key);
-        }
+    public getValue<T extends object = Root, D extends number = DefaultFlattenDepth>() {
+        return <const K extends ReadablePath<T, D>>(key: K & Valid<NoInfer<K>>): StateRead<PathValue<T, K>> =>
+            this.innerGetValue({} as T, key);
     }
 
-    /**
-     * Use with pre-computed Flatten types to avoid repeated type instantiation.
-     * @example
-     * type MyPaths = Flatten<MyState, 6>;
-     * appStateStorage().getValuePrecomputed<MyPaths>()("deep.path");
-     */
-    public getValuePrecomputed<FlatType extends object>() {
-        return <K extends keyof FlatType>(key: K): StateRead<FlatType[K]> => {
-            return this.getValue<FlatType>()(key as any) as StateRead<FlatType[K]>;
-        }
+    public getValuePrecomputed<Flat extends object>() {
+        return <const K extends keyof Flat>(key: K & Valid<NoInfer<K>>): StateRead<Flat[K]> => this.innerGetValue({} as Flat, key);
     }
 
-    protected innerGetValue<
-        StateType, K extends keyof Flatten<StateType, never, D>,
-        ValueType extends Flatten<StateType, never, D>[K], D extends number = DefaultFlattenDepth
-    >(stateForTypings: StateType, deepKey: K): StateRead<ValueType> {
-        return this.getValueByPath(String(deepKey)) as StateRead<ValueType>;
+    protected innerGetValue<T, K extends PropertyKey, V>(stateForTypings: T, key: K): StateRead<V> {
+        return this.getValueByPath(String(key)) as StateRead<V>;
     }
 
     private parentFor(parts: string[]): any {
         let target: any = this.state;
         for (let i = 0; i < parts.length - 1; i++) {
-            const key = parts[i];
+            const key = parts[i]!;
             if (!Object.prototype.hasOwnProperty.call(target, key) || !ObjectTools.isObject(target[key])) {
                 throw new TypeError(`Missing state parent at ${parts.slice(0, i + 1).join(".")}`);
             }
@@ -178,13 +149,26 @@ export class StateStorage<Root extends object = object> extends StateDispatcher 
         return target;
     }
 
-    protected processStateAction<StateType, DeepKeyType extends keyof Flatten<StateType>, ValueType extends Flatten<StateType>[DeepKeyType]>(stateForTypings: StateType, deepKey: DeepKeyType, config: IAppStateChangeConfigVO<ValueType>) {
+    protected processStateAction<StateType, DeepKeyType extends PropertyKey, ValueType>(stateForTypings: StateType, deepKey: DeepKeyType, config: IAppStateChangeConfigVO<ValueType>, requireExistingRecord = false) {
         this.triggerPreChangeHooks(stateForTypings, deepKey, config);
-        const helper = this.getPathsHelperData(String(deepKey), config);
-        const parts = helper.splitDeepKeyParts;
+        const path = String(deepKey);
+        const base = this.getPathsHelperData(path);
+        const parts = base.splitDeepKeyParts;
         const parent = this.parentFor(parts);
-        const key = parts[parts.length - 1];
+        const key = parts[parts.length - 1]!;
         const current = Object.prototype.hasOwnProperty.call(parent, key) ? parent[key] : undefined;
+        if (Array.isArray(parent)) {
+            const index = Number(key);
+            if (!Number.isInteger(index) || index < 0 || String(index) !== key || index > parent.length) {
+                throw new RangeError("Invalid array position at " + path);
+            }
+        }
+        if (requireExistingRecord && current == null && ObjectTools.isObject(config.value)
+            && (Object.getPrototypeOf(config.value) === Object.prototype || Object.getPrototypeOf(config.value) === null)) {
+            throw new TypeError("Initialize a missing record with replace or substitute at " + path);
+        }
+        const helper = ObjectTools.isSimpleType(config.value) ? base :
+            AppStateDeepKeyTools.prepareDeepKeyHelperData(path, config, current);
         const changes = affectedPaths(helper, config, parent, key, current, this.watchedPaths());
         let result: any;
         switch (config.changeType) {
@@ -214,188 +198,75 @@ export class StateStorage<Root extends object = object> extends StateDispatcher 
         return result;
     }
 
-    /** Legacy partial replacement. Use a typed path and replace() for complete input checks. */
-    public substitute<StateType extends object = Root, D extends number = DefaultFlattenDepth>() {
-        return <DeepKeyType extends keyof Flatten<StateType, never, D>>(key: DeepKeyType, value: DeepPartial<Flatten<StateType, never, D>[DeepKeyType]>): void => {
-            this.innerSubstitute({} as StateType, key as any, value);
-        }
+    /** Replacements must supply complete records. Use change() to merge. */
+    public substitute<T extends object = Root, D extends number = DefaultFlattenDepth>() {
+        return <const K extends WritablePath<T, D>>(key: K & Valid<NoInfer<K>>, value: PathValue<T, NoInfer<K>>): void =>
+            this.innerSubstitute({} as T, key, value);
     }
 
-    /**
-     * Use with pre-computed Flatten types to avoid repeated type instantiation.
-     * @example
-     * type MyPaths = Flatten<MyState, 6>;
-     * appStateStorage().substitutePrecomputed<MyPaths>()("deep.path", value);
-     */
-    public substitutePrecomputed<FlatType extends object>() {
-        return <K extends keyof FlatType>(key: K, value: DeepPartial<FlatType[K]>): void => {
-            this.substitute<FlatType>()(key as any, value as any);
-        }
+    public substitutePrecomputed<Flat extends object>() {
+        return <const K extends WritableKeys<Flat>>(key: K & Valid<NoInfer<K>>, value: Flat[NoInfer<K>]): void =>
+            this.innerSubstitute({} as Flat, key, value);
     }
 
-    protected innerSubstitute<StateType, DeepKeyType extends keyof Flatten<StateType>, ValueType extends Flatten<StateType>[DeepKeyType]>(stateForTypings: StateType, deepKey: DeepKeyType, value: DeepPartial<ValueType>): void {
-        const config: IAppStateChangeConfigVO = {
-            changeType: AppStateChangeType.SUBSTITUTE,
-            value: value
-        };
-
-        this.processStateAction(stateForTypings, deepKey, config);
+    protected innerSubstitute<T, K extends PropertyKey, V>(type: T, key: K, value: V): void {
+        this.processStateAction(type, key, { changeType: AppStateChangeType.SUBSTITUTE, value });
     }
 
-
-    // CHANGE: START
-
-    public change<StateType extends object = Root, D extends number = DefaultFlattenDepth>() {
-        return <DeepKeyType extends keyof Flatten<StateType, never, D>>(key: DeepKeyType, value: DeepPartial<Flatten<StateType, never, D>[DeepKeyType]>): void => {
-            this.innerChange({} as StateType, key as any, value);
-        }
+    public change<T extends object = Root, D extends number = DefaultFlattenDepth>() {
+        return <const K extends WritablePath<T, D>>(key: K & Valid<NoInfer<K>>, value: PatchAt<T, NoInfer<K>>): void =>
+            this.innerChange({} as T, key, value);
     }
 
-    /**
-     * Use with pre-computed Flatten types to avoid repeated type instantiation.
-     * @example
-     * type MyPaths = Flatten<MyState, 6>;
-     * appStateStorage().changePrecomputed<MyPaths>()("deep.path", value);
-     */
-    public changePrecomputed<FlatType extends object>() {
-        return <K extends keyof FlatType>(key: K, value: DeepPartial<FlatType[K]>): void => {
-            this.change<FlatType>()(key as any, value as any);
-        }
+    public changePrecomputed<Flat extends object>() {
+        return <const K extends WritableKeys<Flat>>(key: K & Valid<NoInfer<K>>, value: StatePatch<Flat[NoInfer<K>]>): void =>
+            this.innerChange({} as Flat, key, value);
     }
 
-    protected innerChange<StateType, DeepKeyType extends keyof Flatten<StateType>, ValueType extends Flatten<StateType>[DeepKeyType]>(stateForTypings: StateType, deepKey: DeepKeyType, value: DeepPartial<ValueType>): void {
-        const config: IAppStateChangeConfigVO = {
-            changeType: AppStateChangeType.CHANGE,
-            value: value
-        };
-
-        this.processStateAction(stateForTypings, deepKey, config);
+    protected innerChange<T, K extends PropertyKey, V>(type: T, key: K, value: V): void {
+        this.processStateAction(type, key, { changeType: AppStateChangeType.CHANGE, value }, true);
     }
 
-    // CHANGE: END
-
-    // DELETE: START
-    public delete<StateType extends object = Root, D extends number = DefaultFlattenDepth>() {
-        return <
-            DeepKeyType extends keyof Flatten<StateType, never, D>,
-            ValueType extends Flatten<StateType, never, D>[DeepKeyType] & Array<any> = Flatten<StateType, never, D>[DeepKeyType] & Array<any>
-        >(key: DeepKeyType) => {
-            return this.innerDelete({} as StateType, key as any);
-        }
+    public delete<T extends object = Root, D extends number = DefaultFlattenDepth>() {
+        return <const K extends WritablePath<T, D>>(key: K & Valid<NoInfer<K>>): PathValue<T, K> =>
+            this.innerDelete({} as T, key);
     }
 
-    /**
-     * Use with pre-computed Flatten types to avoid repeated type instantiation.
-     * @example
-     * type MyPaths = Flatten<MyState, 6>;
-     * appStateStorage().deletePrecomputed<MyPaths>()("deep.path");
-     */
-    public deletePrecomputed<FlatType extends object>() {
-        return <K extends keyof FlatType>(key: K) => {
-            return this.delete<FlatType>()(key as any);
-        }
+    public deletePrecomputed<Flat extends object>() {
+        return <const K extends WritableKeys<Flat>>(key: K & Valid<NoInfer<K>>): Flat[K] => this.innerDelete({} as Flat, key);
     }
 
-    protected innerDelete
-        <
-            StateType,
-            DeepKeyType extends keyof Flatten<StateType>,
-            ValueType extends Flatten<StateType>[DeepKeyType]
-        >(stateForTypings: StateType, deepKey: DeepKeyType): ValueType {
-
-        const config: IAppStateChangeConfigVO = {
-            changeType: AppStateChangeType.DELETE
-        };
-
-        return this.processStateAction(stateForTypings, deepKey, config);
-    }
-    // DELETE: END
-
-
-    // PUSH: START
-    public push<StateType extends object = Root, D extends number = DefaultFlattenDepth>() {
-        return <
-            DeepKeyType extends keyof Flatten<StateType, never, D>,
-            ArrayType extends Flatten<StateType, never, D>[DeepKeyType] & Array<any> = Flatten<StateType, never, D>[DeepKeyType] & Array<any>
-        >(key: DeepKeyType, ...elements: ArrayType) => {
-            return this.innerPush({} as StateType, key as any, ...elements);
-        }
+    protected innerDelete<T, K extends PropertyKey, V>(type: T, key: K): V {
+        return this.processStateAction(type, key, { changeType: AppStateChangeType.DELETE });
     }
 
-    /**
-     * Use with pre-computed Flatten types to avoid repeated type instantiation.
-     * @example
-     * type MyPaths = Flatten<MyState, 6>;
-     * appStateStorage().pushPrecomputed<MyPaths>()("deep.array.path", element1, element2);
-     */
-    public pushPrecomputed<FlatType extends object>() {
-        return <K extends keyof FlatType, ArrayType extends FlatType[K] & Array<any>>(
-            key: K,
-            ...elements: ArrayType
-        ) => {
-            return this.push<FlatType>()(key as any, ...elements);
-        }
+    public push<T extends object = Root, D extends number = DefaultFlattenDepth>() {
+        return <const K extends PushPath<T, D>>(key: K & Valid<NoInfer<K>>, ...elements: PushElements<PathValue<T, NoInfer<K>>>): void =>
+            this.innerPush({} as T, key, ...elements);
     }
 
-    protected innerPush
-        <
-            StateType,
-            DeepKeyType extends keyof Flatten<StateType>,
-            ArrayType extends Flatten<StateType>[DeepKeyType] & Array<any> = Flatten<StateType>[DeepKeyType] & Array<any>
-        >(stateForTypings: StateType, deepKey: DeepKeyType, ...elements: ArrayType): void {
-
-        const config: IAppStateChangeConfigVO = {
-            changeType: AppStateChangeType.PUSH,
-            elements: elements
-        };
-
-        this.processStateAction(stateForTypings, deepKey, config);
-    }
-    // PUSH: END
-
-
-    // SPLICE: START
-    public splice<StateType extends object = Root, D extends number = DefaultFlattenDepth>() {
-        return <
-            DeepKeyType extends keyof Flatten<StateType, never, D>,
-            ArrayType extends Flatten<StateType, never, D>[DeepKeyType] & Array<any> = Flatten<StateType, never, D>[DeepKeyType] & Array<any>
-        >(key: DeepKeyType, start: number, deleteCount?: number) => {
-            return this.innerSplice({} as StateType, key as any, start, deleteCount);
-        }
+    public pushPrecomputed<Flat extends object>() {
+        return <const K extends FlatArrays<Flat>>(key: K & Valid<NoInfer<K>>, ...elements: PushElements<Flat[NoInfer<K>]>): void =>
+            this.innerPush({} as Flat, key, ...elements);
     }
 
-    /**
-     * Use with pre-computed Flatten types to avoid repeated type instantiation.
-     * @example
-     * type MyPaths = Flatten<MyState, 6>;
-     * appStateStorage().splicePrecomputed<MyPaths>()("deep.array.path", 0, 1);
-     */
-    public splicePrecomputed<FlatType extends object>() {
-        return <K extends keyof FlatType>(key: K, start: number, deleteCount?: number) => {
-            return this.splice<FlatType>()(key as any, start, deleteCount);
-        }
+    protected innerPush<T, K extends PropertyKey>(type: T, key: K, ...elements: unknown[]): void {
+        this.processStateAction(type, key, { changeType: AppStateChangeType.PUSH, elements });
     }
 
-    protected innerSplice
-        <
-            StateType,
-            DeepKeyType extends keyof Flatten<StateType>,
-            ArrayType extends Flatten<StateType>[DeepKeyType]
-        >(stateForTypings: StateType, deepKey: DeepKeyType, start: number, deleteCount?: number): ArrayType[] {
-
-        if (deleteCount === undefined) {
-            deleteCount = Number.MAX_SAFE_INTEGER;
-        }
-
-        const config: IAppStateChangeConfigVO = {
-            changeType: AppStateChangeType.SPLICE,
-            start: start,
-            deleteCount: deleteCount
-        };
-
-        return this.processStateAction(stateForTypings, deepKey, config);
+    public splice<T extends object = Root, D extends number = DefaultFlattenDepth>() {
+        return <const K extends ArrayPath<T, D>>(key: K & Valid<NoInfer<K>>, start: number, count?: number): ArrayItem<PathValue<T, K>>[] =>
+            this.innerSplice({} as T, key, start, count);
     }
-    // SPLICE: END
+
+    public splicePrecomputed<Flat extends object>() {
+        return <const K extends FlatArrays<Flat>>(key: K & Valid<NoInfer<K>>, start: number, count?: number): ArrayItem<Flat[K]>[] =>
+            this.innerSplice({} as Flat, key, start, count);
+    }
+
+    protected innerSplice<T, K extends PropertyKey, V>(type: T, key: K, start: number, deleteCount = Number.MAX_SAFE_INTEGER): V[] {
+        return this.processStateAction(type, key, { changeType: AppStateChangeType.SPLICE, start, deleteCount });
+    }
 
     // =========================================================================
     // PATH BUILDER API
@@ -430,16 +301,16 @@ export class StateStorage<Root extends object = object> extends StateDispatcher 
     public getValueByPath(path: string): unknown {
         const parts = this.getPathsHelperData(path).splitDeepKeyParts;
         const parent = this.parentFor(parts);
-        const key = parts[parts.length - 1];
+        const key = parts[parts.length - 1]!;
         return Object.prototype.hasOwnProperty.call(parent, key) ? parent[key] : undefined;
     }
 
-    public changeByPath(path: string, value: any): void {
+    public changeByPath(path: string, value: any, requireExistingRecord = false): void {
         const config: IAppStateChangeConfigVO = {
             changeType: AppStateChangeType.CHANGE,
             value: value
         };
-        this.processStateActionByPath(path, config);
+        this.processStateActionByPath(path, config, requireExistingRecord);
     }
 
     public substituteByPath(path: string, value: any): void {
@@ -478,8 +349,8 @@ export class StateStorage<Root extends object = object> extends StateDispatcher 
         return this.processStateActionByPath(path, config);
     }
 
-    protected processStateActionByPath(path: string, config: IAppStateChangeConfigVO): any {
-        return this.processStateAction<Record<string, any>, string, any>({}, path, config);
+    protected processStateActionByPath(path: string, config: IAppStateChangeConfigVO, requireExistingRecord = false): any {
+        return this.processStateAction<Record<string, any>, string, any>({}, path, config, requireExistingRecord);
     }
 }
 

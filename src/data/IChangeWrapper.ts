@@ -1,10 +1,7 @@
-import { Flatten } from "./DeepKeyTypings";
-import { DefaultFlattenDepth } from "./DeepTypeUtils";
+import type { WritablePath } from "./DeepKeyTypings";
+import type { DefaultFlattenDepth } from "./DeepTypeUtils";
+import type { PatchAt } from "./StatePatch";
 
-export interface IChangeWrapper<
-    WrapperStateType,
-    D extends number = DefaultFlattenDepth,
-    WrapperDeepKeyType extends keyof Flatten<WrapperStateType, never, D> = keyof Flatten<WrapperStateType, never, D>
-> {
-    (wrapperKey: WrapperDeepKeyType, value: Partial<Flatten<WrapperStateType, never, D>[WrapperDeepKeyType]>): void;
+export interface IChangeWrapper<T, D extends number = DefaultFlattenDepth, P extends WritablePath<T, D> = WritablePath<T, D>> {
+    <K extends P>(wrapperKey: K, value: PatchAt<T, NoInfer<K>>): void;
 }
