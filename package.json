@@ -1,0 +1,23 @@
+{
+  "name": "@flashist/fstate",
+  "version": "0.0.1",
+  "description": "Typed state paths, change subscriptions and computed values for plain data",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "build": "rimraf dist && tsc && node scripts/package.mjs",
+    "typecheck": "tsc -p tests/tsconfig.json",
+    "test": "vitest run",
+    "test:smoke": "node scripts/smoke.mjs",
+    "deps:local": "node ../flibs/scripts/use-local-builds.mjs"
+  },
+  "dependencies": {
+    "@flashist/fcore": "^0.0.194"
+  },
+  "devDependencies": {
+    "rimraf": "^6.1.6",
+    "rolldown": "^1.6.0",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}
